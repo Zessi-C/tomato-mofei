@@ -1,0 +1,1338 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tomato MoFei</title>
+  <style>
+    :root {
+      --md-surface: #f5f7fa;
+      --md-surface-card: #ffffff;
+      --md-surface-subtle: #eef2f7;
+      --md-outline: #e1e6ef;
+      --md-outline-strong: #c6d0df;
+      --md-primary: #1a73e8;
+      --md-primary-hover: #1557b0;
+      --md-primary-soft: #e8f0fe;
+      --md-primary-ink: #174ea6;
+      --md-text: #1f2328;
+      --md-text-muted: #5f6368;
+      --md-text-faint: #80868b;
+      --md-ok-bg: #e6f4ea;
+      --md-ok-fg: #137333;
+      --md-warn-bg: #fef7e0;
+      --md-warn-fg: #b06000;
+      --md-err-bg: #fce8e6;
+      --md-err-fg: #c5221f;
+      --md-radius: 12px;
+      --md-radius-sm: 8px;
+      --control-h: 36px;
+      --control-h-sm: 30px;
+      --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
+      --shadow-md: 0 6px 20px rgba(16, 24, 40, 0.12);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--md-surface);
+      color: var(--md-text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Roboto", "Helvetica Neue", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* App Bar */
+    .app-bar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--md-outline);
+    }
+    .app-bar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 20px;
+      height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      min-width: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      color: var(--md-text);
+    }
+    .brand-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--md-primary);
+    }
+    .nav-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .nav-tab {
+      height: 34px;
+      padding: 0 12px;
+      border: none;
+      border-radius: var(--md-radius-sm);
+      background: transparent;
+      color: var(--md-text-muted);
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-tab:hover { background: var(--md-surface-subtle); color: var(--md-text); }
+    .nav-tab.active {
+      background: var(--md-primary-soft);
+      color: var(--md-primary-ink);
+      font-weight: 600;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Main Container */
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 20px 56px;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Cards */
+    .card {
+      background: var(--md-surface-card);
+      border: 1px solid var(--md-outline);
+      border-radius: var(--md-radius);
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 16px;
+    }
+    .card-body { padding: 16px 20px; }
+    .card-header {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--md-outline);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .card-title {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--md-text);
+    }
+
+    /* Status Summary Strip */
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .status-card {
+      background: var(--md-surface-card);
+      border: 1px solid var(--md-outline);
+      border-radius: var(--md-radius);
+      padding: 14px 18px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .status-main {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .status-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .status-name {
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .status-meta {
+      font-size: 12.5px;
+      color: var(--md-text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    .status-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .sync-bar-wrap {
+      width: 100%;
+      margin-top: 8px;
+      padding-top: 10px;
+      border-top: 1px solid var(--md-outline);
+    }
+    .sync-bar-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--md-text-muted);
+      margin-bottom: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+    .sync-bar-track {
+      width: 100%;
+      height: 6px;
+      background: var(--md-primary-soft);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .sync-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--md-primary);
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+    .row-progress {
+      width: 140px;
+      height: 5px;
+      background: var(--md-primary-soft);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 5px;
+    }
+    .row-progress-fill {
+      height: 100%;
+      background: var(--md-primary);
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+
+    /* Pills & Dots */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .pill::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .pill.ok { background: var(--md-ok-bg); color: var(--md-ok-fg); }
+    .pill.warn { background: var(--md-warn-bg); color: var(--md-warn-fg); }
+    .pill.err { background: var(--md-err-bg); color: var(--md-err-fg); }
+    .pill.muted { background: var(--md-surface-subtle); color: var(--md-text-muted); }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--md-surface-subtle);
+      color: var(--md-text-muted);
+    }
+    .tag.new { background: var(--md-primary-soft); color: var(--md-primary-ink); }
+
+    /* Unified Controls (STRICT equal heights across input / select / button) */
+    .btn,
+    input[type="text"],
+    input[type="number"],
+    select {
+      height: var(--control-h);
+      border-radius: var(--md-radius-sm);
+      font-family: inherit;
+      font-size: 13.5px;
+      line-height: 1;
+      vertical-align: middle;
+    }
+
+    input[type="text"],
+    input[type="number"],
+    select {
+      padding: 0 12px;
+      border: 1px solid var(--md-outline-strong);
+      background: #ffffff;
+      color: var(--md-text);
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    input[type="text"]:focus,
+    input[type="number"]:focus,
+    select:focus {
+      border-color: var(--md-primary);
+      box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.14);
+    }
+
+    select {
+      appearance: none;
+      -webkit-appearance: none;
+      padding-right: 32px;
+      cursor: pointer;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235f6368' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 9px center;
+      background-size: 15px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 0 14px;
+      border: 1px solid var(--md-outline-strong);
+      background: #ffffff;
+      color: var(--md-text);
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+      transition: background 0.14s, border-color 0.14s, transform 0.08s, box-shadow 0.14s, opacity 0.14s;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--md-surface-subtle);
+      border-color: #b4c0d2;
+    }
+    .btn:active:not(:disabled) { transform: scale(0.97); }
+    .btn:disabled { opacity: 0.62; cursor: not-allowed; }
+
+    .btn-primary {
+      background: var(--md-primary);
+      border-color: var(--md-primary);
+      color: #ffffff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--md-primary-hover);
+      border-color: var(--md-primary-hover);
+    }
+
+    .btn-tonal {
+      background: var(--md-primary-soft);
+      border-color: transparent;
+      color: var(--md-primary-ink);
+    }
+    .btn-tonal:hover:not(:disabled) { background: #d6e4fd; border-color: transparent; }
+
+    .btn-danger {
+      color: var(--md-err-fg);
+      border-color: #f3c4c0;
+      background: #fff;
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: var(--md-err-bg);
+      border-color: #e69d97;
+    }
+
+    .btn-sm {
+      height: var(--control-h-sm);
+      padding: 0 10px;
+      font-size: 12.5px;
+      border-radius: 6px;
+    }
+
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      display: inline-block;
+      animation: spin 0.65s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Search Bar */
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--md-outline);
+    }
+    .toolbar input { flex: 1; min-width: 200px; }
+    .toolbar select { width: 100px; }
+
+    .search-results {
+      padding: 0 20px;
+    }
+    .search-results:not(:empty) {
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--md-outline);
+      background: #fafbfd;
+    }
+    .search-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 12px;
+      background: #fff;
+      border: 1px solid var(--md-outline);
+      border-radius: var(--md-radius-sm);
+      margin-bottom: 6px;
+    }
+    .search-item:last-child { margin-bottom: 0; }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th {
+      text-align: left;
+      padding: 10px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--md-text-muted);
+      background: #fafbfd;
+      border-bottom: 1px solid var(--md-outline);
+      white-space: nowrap;
+    }
+    th:first-child, td:first-child { padding-left: 20px; }
+    th:last-child, td:last-child { padding-right: 20px; }
+    td {
+      padding: 13px 14px;
+      border-bottom: 1px solid var(--md-outline);
+      vertical-align: middle;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: #f9fbfe; }
+
+    .book-title { font-weight: 600; color: var(--md-text); font-size: 14px; }
+    .sub-text {
+      font-size: 12px;
+      color: var(--md-text-muted);
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+    .chapter-title {
+      font-size: 13px;
+      color: var(--md-text);
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .row-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+    }
+
+    /* Settings Form */
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px 20px;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .field label {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--md-text-muted);
+    }
+    .field input, .field select { width: 100%; }
+
+    .divider {
+      height: 1px;
+      background: var(--md-outline);
+      margin: 20px 0;
+    }
+
+    .switch-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 6px 0;
+    }
+    .switch-label {
+      font-size: 13.5px;
+      color: var(--md-text);
+      font-weight: 500;
+    }
+    .switch {
+      position: relative;
+      width: 42px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #cbd5e1;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.18s;
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      left: 3px;
+      top: 3px;
+      background: #fff;
+      border-radius: 50%;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+      transition: transform 0.18s;
+    }
+    .switch input:checked + .slider { background: var(--md-primary); }
+    .switch input:checked + .slider::before { transform: translateX(18px); }
+    .switch input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }
+    input:disabled { background: var(--md-surface-subtle); color: var(--md-text-faint); cursor: not-allowed; }
+
+    /* M4 Files Drawer */
+    .file-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .file-chip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      border: 1px solid var(--md-outline);
+      border-radius: var(--md-radius-sm);
+      font-size: 13px;
+      background: #fafbfd;
+    }
+
+    /* Logs */
+    .log-list {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      max-height: 520px;
+      overflow-y: auto;
+    }
+    .log-row {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      padding: 8px 20px;
+      border-bottom: 1px solid #f0f2f6;
+    }
+    .log-row:last-child { border-bottom: none; }
+    .log-time { color: var(--md-text-faint); white-space: nowrap; flex-shrink: 0; }
+    .log-cat {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--md-surface-subtle);
+      color: var(--md-text-muted);
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .log-msg { color: var(--md-text); word-break: break-word; }
+    .log-row.warn .log-msg { color: var(--md-warn-fg); }
+    .log-row.error .log-msg { color: var(--md-err-fg); }
+
+    /* Snackbar (M3) */
+    .snackbar {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%) translateY(16px);
+      background: #202124;
+      color: #ffffff;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      box-shadow: var(--shadow-md);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      z-index: 300;
+    }
+    .snackbar.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+    .snackbar.error { background: var(--md-err-fg); }
+
+    .empty-state {
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--md-text-muted);
+      font-size: 13.5px;
+    }
+
+    @media (max-width: 780px) {
+      .status-grid, .settings-grid { grid-template-columns: 1fr; }
+      .app-bar-inner { padding: 0 12px; }
+      .container { padding: 14px 12px 48px; }
+      .brand span { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="app-bar">
+    <div class="app-bar-inner">
+      <div class="brand-group">
+        <div class="brand">
+          <div class="brand-dot"></div>
+          <span>Tomato MoFei</span>
+        </div>
+        <nav class="nav-tabs">
+          <button class="nav-tab active" data-tab="library" onclick="switchTab('library')">书库</button>
+          <button class="nav-tab" data-tab="settings" onclick="switchTab('settings')">设置</button>
+          <button class="nav-tab" data-tab="logs" onclick="switchTab('logs')">日志</button>
+        </nav>
+      </div>
+      <div class="header-actions">
+        <button id="btnUpdateAll" class="btn" onclick="triggerUpdate(this)">检查更新</button>
+        <button id="btnSyncAll" class="btn btn-primary" onclick="triggerSync(this, false)">同步 M4</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: LIBRARY -->
+    <section id="tab-library" class="tab-panel active">
+      <div class="status-grid">
+        <div class="status-card">
+          <div class="status-main">
+            <div class="status-head">
+              <span class="status-name">墨菲 M4</span>
+              <span id="mofeiBadge" class="pill muted">检测中</span>
+            </div>
+            <div class="status-meta">
+              <span id="mofeiMetaHost">-</span>
+              <span id="mofeiMetaSync">上次同步：-</span>
+            </div>
+          </div>
+          <div class="status-actions">
+            <button class="btn btn-sm" onclick="probeMofei(this)">探测</button>
+            <button class="btn btn-sm" onclick="loadMofeiFiles(this)">目录</button>
+          </div>
+          <div id="syncProgressBox" class="sync-bar-wrap" style="display:none;">
+            <div class="sync-bar-head">
+              <span id="syncProgressText">准备同步…</span>
+              <span id="syncProgressPct">0%</span>
+            </div>
+            <div class="sync-bar-track">
+              <div id="syncProgressFill" class="sync-bar-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="status-card">
+          <div class="status-main">
+            <div class="status-head">
+              <span class="status-name">Tomato</span>
+              <span id="tomatoBadge" class="pill muted">检测中</span>
+            </div>
+            <div class="status-meta">
+              <span id="tomatoMetaCount">0 本订阅</span>
+              <span id="tomatoMetaNext">定时：-</span>
+            </div>
+          </div>
+          <div class="status-actions">
+            <button class="btn btn-sm btn-tonal" onclick="importFromTomato(this)">导入本地书</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="mofeiFilesCard" class="card" style="display:none;">
+        <div class="card-header">
+          <h2 class="card-title">M4 目录：<span id="mofeiFilesPath">/番茄</span></h2>
+          <button class="btn btn-sm" onclick="document.getElementById('mofeiFilesCard').style.display='none'">关闭</button>
+        </div>
+        <div id="mofeiFilesBody" class="card-body"></div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar">
+          <input id="searchInput" type="text" placeholder="搜索番茄书名，或输入 book_id" onkeydown="if(event.key==='Enter') searchTomato(document.getElementById('btnSearch'))" />
+          <select id="addFormat" aria-label="格式">
+            <option value="epub">EPUB</option>
+            <option value="txt">TXT</option>
+          </select>
+          <button id="btnSearch" class="btn" onclick="searchTomato(this)">搜索</button>
+          <button class="btn" onclick="manualAddById(this)">按 ID 添加</button>
+        </div>
+
+        <div id="searchResults" class="search-results"></div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>书籍</th>
+                <th>最新章节</th>
+                <th>更新时间</th>
+                <th>M4 同步</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="subTableBody">
+              <tr><td colspan="5" class="empty-state">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SETTINGS -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">连接与计划</h2>
+        </div>
+        <div class="card-body">
+          <div class="settings-grid">
+            <div class="field">
+              <label for="cfgMofeiHost">M4 固定 IP</label>
+              <input id="cfgMofeiHost" type="text" placeholder="192.168.1.50" />
+            </div>
+            <div class="field">
+              <label for="cfgTargetDir">M4 目标目录</label>
+              <input id="cfgTargetDir" type="text" placeholder="/番茄" />
+            </div>
+            <div class="field">
+              <label for="cfgFormat">默认格式</label>
+              <select id="cfgFormat">
+                <option value="epub">EPUB</option>
+                <option value="txt">TXT</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cfgCron">每日追更 Cron</label>
+              <input id="cfgCron" type="text" placeholder="0 3 * * *" />
+            </div>
+            <div class="field">
+              <label for="cfgPoll">探测间隔（秒）</label>
+              <input id="cfgPoll" type="number" min="2" max="60" />
+            </div>
+            <div class="field">
+              <label for="cfgTomatoUrl">Tomato 地址</label>
+              <input id="cfgTomatoUrl" type="text" placeholder="http://tomato-downloader:18423" />
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="switch-list">
+            <div class="switch-row">
+              <span class="switch-label">mDNS 自动发现</span>
+              <label class="switch"><input id="cfgAutoDiscover" type="checkbox" /><span class="slider"></span></label>
+            </div>
+            <div class="switch-row">
+              <span class="switch-label">M4 上线自动同步</span>
+              <label class="switch"><input id="cfgAutoSync" type="checkbox" /><span class="slider"></span></label>
+            </div>
+            <div class="switch-row">
+              <span class="switch-label">每日定时追更</span>
+              <label class="switch"><input id="cfgAutoUpdate" type="checkbox" /><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div style="margin-top: 20px; display:flex; gap:10px;">
+            <button class="btn btn-primary" onclick="saveSettings(this)">保存设置</button>
+            <button class="btn" onclick="triggerSync(this, true)">强制全量同步 M4</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">Tomato 下载选项</h2>
+        </div>
+        <div class="card-body">
+          <div class="switch-list">
+            <div class="switch-row">
+              <span class="switch-label">下载段评</span>
+              <label class="switch"><input id="tCfgComments" type="checkbox" onchange="syncCommentToggleState()" /><span class="slider"></span></label>
+            </div>
+            <div class="switch-row">
+              <span class="switch-label">下载段评配图</span>
+              <label class="switch"><input id="tCfgCommentImgs" type="checkbox" /><span class="slider"></span></label>
+            </div>
+            <div class="switch-row">
+              <span class="switch-label">下载评论头像</span>
+              <label class="switch"><input id="tCfgCommentAvatars" type="checkbox" /><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="settings-grid">
+            <div class="field">
+              <label for="tCfgCommentTopN">每段保留段评数</label>
+              <input id="tCfgCommentTopN" type="number" min="1" max="50" />
+            </div>
+            <div class="field">
+              <label for="tCfgIndent">EPUB 首行缩进 (em)</label>
+              <input id="tCfgIndent" type="number" min="0" max="6" step="0.5" />
+            </div>
+          </div>
+
+          <div style="margin-top: 20px; display:flex; gap:10px;">
+            <button class="btn btn-primary" onclick="saveTomatoConfig(this)">保存下载选项</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: LOGS -->
+    <section id="tab-logs" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">运行日志</h2>
+          <button class="btn btn-sm" onclick="refreshLogsBtn(this)">刷新</button>
+        </div>
+        <div id="logBox" class="log-list">
+          <div class="empty-state">加载中…</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="snackbar" class="snackbar"></div>
+
+  <script>
+    let settingsLoaded = false;
+    let pollTimer = null;
+    let fastPollUntil = 0;
+    let prevBusy = { updating: false, syncing: false };
+    let currentSyncProgress = null;
+
+    const STATUS_MAP = {
+      synced: { label: '已同步', cls: 'ok' },
+      up_to_date: { label: '最新', cls: 'ok' },
+      pending: { label: '待同步', cls: 'muted' },
+      no_local: { label: '未下载', cls: 'muted' },
+      running: { label: '进行中', cls: 'warn' },
+      failed: { label: '失败', cls: 'err' },
+    };
+
+    const CAT_MAP = {
+      sync: '同步',
+      update: '追更',
+      device: '设备',
+      system: '系统',
+    };
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return '-';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      const pad = n => String(n).padStart(2, '0');
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function fmtSize(bytes) {
+      if (!bytes) return '未下载';
+      if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(bytes / 1024).toFixed(1)} KB`;
+    }
+
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('snackbar');
+      el.textContent = msg;
+      el.className = 'snackbar show' + (isError ? ' error' : '');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => { el.classList.remove('show'); }, 3200);
+    }
+
+    async function withFeedback(btn, loadingText, fn) {
+      if (!btn) return fn();
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<span class="spinner"></span><span>${esc(loadingText)}</span>`;
+      try {
+        return await fn();
+      } catch (e) {
+        showToast(e.message || '操作失败', true);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json' },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.message || `请求失败 (${res.status})`);
+      return data;
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${name}`));
+      if (name === 'logs') loadLogs();
+      if (name === 'settings') loadTomatoConfig();
+    }
+
+    function syncCommentToggleState() {
+      const enabled = document.getElementById('tCfgComments').checked;
+      document.getElementById('tCfgCommentImgs').disabled = !enabled;
+      document.getElementById('tCfgCommentAvatars').disabled = !enabled;
+      document.getElementById('tCfgCommentTopN').disabled = !enabled;
+    }
+
+    async function loadTomatoConfig() {
+      try {
+        const c = await api('/api/tomato/config');
+        document.getElementById('tCfgComments').checked = !!c.enable_segment_comments;
+        document.getElementById('tCfgCommentImgs').checked = !!c.download_comment_images;
+        document.getElementById('tCfgCommentAvatars').checked = !!c.download_comment_avatars;
+        document.getElementById('tCfgCommentTopN').value = c.segment_comments_top_n ?? 10;
+        document.getElementById('tCfgIndent').value = c.first_line_indent_em ?? 2;
+        syncCommentToggleState();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function saveTomatoConfig(btn) {
+      const payload = {
+        enable_segment_comments: document.getElementById('tCfgComments').checked,
+        download_comment_images: document.getElementById('tCfgCommentImgs').checked,
+        download_comment_avatars: document.getElementById('tCfgCommentAvatars').checked,
+        segment_comments_top_n: Number(document.getElementById('tCfgCommentTopN').value) || 10,
+        first_line_indent_em: Number(document.getElementById('tCfgIndent').value),
+      };
+      await withFeedback(btn, '保存中', async () => {
+        await api('/api/tomato/config', { method: 'POST', body: JSON.stringify(payload) });
+        showToast('下载选项已保存');
+      });
+    }
+
+    function boostPolling(ms = 20000) {
+      fastPollUntil = Math.max(fastPollUntil, Date.now() + ms);
+      schedulePoll();
+    }
+
+    function schedulePoll() {
+      clearTimeout(pollTimer);
+      const fast = prevBusy.updating || prevBusy.syncing || Date.now() < fastPollUntil;
+      pollTimer = setTimeout(async () => {
+        await refreshAll();
+        schedulePoll();
+      }, fast ? 1300 : 5000);
+    }
+
+    async function loadOverview() {
+      try {
+        const d = await api('/api/overview');
+        const m = d.mofei;
+
+        // Detect background task completion
+        if (prevBusy.updating && !m.updating && m.last_update_summary) {
+          showToast(m.last_update_summary);
+        }
+        if (prevBusy.syncing && !m.syncing && m.last_sync_summary) {
+          showToast(m.last_sync_summary);
+        }
+        prevBusy.updating = !!m.updating;
+        prevBusy.syncing = !!m.syncing;
+        currentSyncProgress = m.syncing ? (m.sync_progress || null) : null;
+
+        const syncBox = document.getElementById('syncProgressBox');
+        if (currentSyncProgress) {
+          const sp = currentSyncProgress;
+          const idxTxt = sp.book_total > 1 ? `(${sp.book_index}/${sp.book_total}) ` : '';
+          const bytesTxt = sp.bytes_total ? ` · ${fmtSize(sp.bytes_sent)} / ${fmtSize(sp.bytes_total)}` : '';
+          document.getElementById('syncProgressText').textContent = `${idxTxt}${sp.book_name} · ${sp.stage_label}${bytesTxt}`;
+          document.getElementById('syncProgressPct').textContent = `${sp.percent}%`;
+          document.getElementById('syncProgressFill').style.width = `${sp.percent}%`;
+          syncBox.style.display = 'block';
+        } else {
+          syncBox.style.display = 'none';
+        }
+
+        const mBadge = document.getElementById('mofeiBadge');
+        if (m.syncing) {
+          mBadge.className = 'pill warn';
+          mBadge.textContent = currentSyncProgress ? `同步中 ${currentSyncProgress.percent}%` : '同步中';
+        } else if (m.online) {
+          mBadge.className = 'pill ok';
+          mBadge.textContent = '在线';
+        } else {
+          mBadge.className = 'pill muted';
+          mBadge.textContent = '离线';
+        }
+        const hostText = m.host || d.settings.mofei_host || '-';
+        const verText = m.version ? `v${m.version}` : '';
+        document.getElementById('mofeiMetaHost').textContent = `${hostText}${verText ? ' · ' + verText : ''} · ${d.settings.mofei_target_dir || '/番茄'}`;
+        document.getElementById('mofeiMetaSync').textContent = m.last_sync_at
+          ? `上次同步：${fmtTime(m.last_sync_at)}`
+          : '尚未同步';
+
+        const tBadge = document.getElementById('tomatoBadge');
+        const activeJob = d.tomato.active_job || null;
+        if (m.updating || activeJob) {
+          tBadge.className = 'pill warn';
+          if (activeJob) {
+            const pText = activeJob.chapter_total ? ` ${activeJob.saved_chapters}/${activeJob.chapter_total}` : '';
+            tBadge.textContent = `下载中${pText}`;
+          } else {
+            tBadge.textContent = '更新中';
+          }
+        } else if (d.tomato.online) {
+          tBadge.className = 'pill ok';
+          tBadge.textContent = '在线';
+        } else {
+          tBadge.className = 'pill err';
+          tBadge.textContent = '离线';
+        }
+        let phaseHint = '';
+        if (activeJob && activeJob.chapter_total > 0 && activeJob.saved_chapters >= activeJob.chapter_total) {
+          phaseHint = activeJob.comment_total > 0 ? '（拉取段评/打包中）' : '（生成文件中）';
+        }
+        document.getElementById('tomatoMetaCount').textContent = activeJob
+          ? `进行中：${activeJob.title}${phaseHint}`
+          : `${d.counts.total} 本订阅`;
+        document.getElementById('tomatoMetaNext').textContent = d.next_update_run
+          ? `下次定时：${fmtTime(d.next_update_run)}`
+          : '定时已关闭';
+
+        if (!settingsLoaded) {
+          settingsLoaded = true;
+          const s = d.settings;
+          document.getElementById('cfgMofeiHost').value = s.mofei_host || '';
+          document.getElementById('cfgTargetDir').value = s.mofei_target_dir || '/番茄';
+          document.getElementById('cfgFormat').value = s.default_book_format || 'epub';
+          document.getElementById('addFormat').value = s.default_book_format || 'epub';
+          document.getElementById('cfgCron').value = s.update_cron || '0 3 * * *';
+          document.getElementById('cfgPoll').value = s.mofei_poll_seconds || 4;
+          document.getElementById('cfgTomatoUrl').value = s.tomato_base_url || '';
+          document.getElementById('cfgAutoDiscover').checked = !!s.mofei_auto_discover;
+          document.getElementById('cfgAutoSync').checked = !!s.auto_sync_on_connect;
+          document.getElementById('cfgAutoUpdate').checked = !!s.auto_update_enabled;
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function loadSubscriptions() {
+      const data = await api('/api/subscriptions');
+      const tbody = document.getElementById('subTableBody');
+      const items = data.items || [];
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-state">暂无订阅书籍</td></tr>';
+        return;
+      }
+      const defaultDir = document.getElementById('cfgTargetDir').value || '/番茄';
+      tbody.innerHTML = items.map(s => {
+        const dir = s.target_dir || defaultDir;
+        const st = STATUS_MAP[s.last_sync_status] || { label: s.last_sync_status || '待同步', cls: 'muted' };
+        const chapCount = s.local_chapters || s.remote_chapters || 0;
+        const newDiff = s.remote_chapters > s.local_chapters ? (s.remote_chapters - s.local_chapters) : 0;
+        const latestChap = s.latest_chapter || (chapCount ? `共 ${chapCount} 章` : '未获取');
+        const updatedTime = fmtTime(s.last_updated_at || s.local_mtime);
+        const syncedTime = s.last_synced_at ? fmtTime(s.last_synced_at) : '';
+        const nextFmt = s.format === 'epub' ? 'txt' : 'epub';
+        return `
+          <tr>
+            <td>
+              <div class="book-title">${esc(s.book_name)}</div>
+              <div class="sub-text">${s.author ? esc(s.author) + ' · ' : ''}${esc(s.book_id)}</div>
+            </td>
+            <td>
+              <div class="chapter-title" title="${esc(latestChap)}">${esc(latestChap)}</div>
+              <div class="sub-text">
+                ${chapCount ? `共 ${chapCount} 章` : '-'}
+                ${newDiff > 0 ? `<span class="tag new">+${newDiff} 章</span>` : ''}
+              </div>
+            </td>
+            <td>
+              <div>${esc(updatedTime)}</div>
+              <div class="sub-text">${esc(fmtSize(s.local_size))} · ${esc(s.format.toUpperCase())}</div>
+            </td>
+            <td>
+              ${currentSyncProgress && currentSyncProgress.book_id === s.book_id
+                ? `<span class="pill warn">${esc(currentSyncProgress.stage_label)} ${currentSyncProgress.percent}%</span>
+                   <div class="row-progress"><div class="row-progress-fill" style="width:${currentSyncProgress.percent}%"></div></div>`
+                : `<span class="pill ${st.cls}">${esc(st.label)}</span>`
+              }
+              <div class="sub-text">${esc(dir)}/${esc(s.remote_filename)}${syncedTime ? ' · ' + esc(syncedTime) : ''}</div>
+            </td>
+            <td>
+              <div class="row-actions">
+                <button class="btn btn-sm" onclick="toggleFormat(this, '${esc(s.book_id)}', '${nextFmt}')">${nextFmt.toUpperCase()}</button>
+                <button class="btn btn-sm" onclick="updateOne(this, '${esc(s.book_id)}')">更新</button>
+                <button class="btn btn-sm btn-tonal" onclick="syncOne(this, '${esc(s.book_id)}')">同步</button>
+                <button class="btn btn-sm btn-danger" onclick="delSub(this, '${esc(s.book_id)}')">删除</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function loadLogs() {
+      const data = await api('/api/logs?limit=100');
+      const box = document.getElementById('logBox');
+      const items = data.items || [];
+      if (!items.length) {
+        box.innerHTML = '<div class="empty-state">暂无日志</div>';
+        return;
+      }
+      box.innerHTML = items.map(l => `
+        <div class="log-row ${esc(l.level)}">
+          <span class="log-time">${esc(fmtTime(l.created_at))}</span>
+          <span class="log-cat">${esc(CAT_MAP[l.category] || l.category)}</span>
+          <span class="log-msg">${esc(l.message)}</span>
+        </div>
+      `).join('');
+    }
+
+    async function refreshLogsBtn(btn) {
+      await withFeedback(btn, '刷新中', async () => {
+        await loadLogs();
+      });
+    }
+
+    async function searchTomato(btn) {
+      const q = document.getElementById('searchInput').value.trim();
+      if (!q) return showToast('请输入书名或关键词', true);
+      const box = document.getElementById('searchResults');
+      await withFeedback(btn, '搜索中', async () => {
+        const data = await api(`/api/tomato/search?q=${encodeURIComponent(q)}`);
+        const items = (data.items || []).slice(0, 8);
+        if (!items.length) {
+          box.innerHTML = '<div class="sub-text">未找到匹配结果</div>';
+          return;
+        }
+        box.innerHTML = items.map(it => {
+          const bid = it.book_id || it.id || '';
+          const title = it.title || it.book_name || it.name || bid;
+          const author = it.author || '';
+          return `
+            <div class="search-item">
+              <div>
+                <span class="book-title" style="font-size:13.5px;">${esc(title)}</span>
+                <span class="sub-text" style="margin-left:8px;">${esc(author)} ${author ? '·' : ''} ${esc(bid)}</span>
+              </div>
+              <button class="btn btn-sm btn-primary" onclick="addSub(this, '${esc(bid)}', '${esc(title)}', '${esc(author)}')">订阅</button>
+            </div>
+          `;
+        }).join('');
+      });
+    }
+
+    async function manualAddById(btn) {
+      const raw = document.getElementById('searchInput').value.trim();
+      if (!raw) return showToast('请先输入 book_id', true);
+      const name = prompt('输入书名：', raw);
+      if (!name) return;
+      await addSub(btn, raw, name, '');
+    }
+
+    async function addSub(btn, book_id, book_name, author) {
+      const format = document.getElementById('addFormat').value;
+      await withFeedback(btn, '添加中', async () => {
+        await api('/api/subscriptions', {
+          method: 'POST',
+          body: JSON.stringify({ book_id, book_name, author, format }),
+        });
+        document.getElementById('searchResults').innerHTML = '';
+        await Promise.all([loadSubscriptions(), loadOverview()]);
+        showToast(`已添加《${book_name}》`);
+      });
+    }
+
+    async function toggleFormat(btn, book_id, fmt) {
+      await withFeedback(btn, '切换中', async () => {
+        await api(`/api/subscriptions/${encodeURIComponent(book_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ format: fmt }),
+        });
+        await loadSubscriptions();
+        showToast(`已切换为 ${fmt.toUpperCase()}`);
+      });
+    }
+
+    async function delSub(btn, book_id) {
+      if (!confirm('确认取消订阅？')) return;
+      await withFeedback(btn, '删除中', async () => {
+        await api(`/api/subscriptions/${encodeURIComponent(book_id)}`, { method: 'DELETE' });
+        await Promise.all([loadSubscriptions(), loadOverview()]);
+        showToast('已删除');
+      });
+    }
+
+    async function importFromTomato(btn) {
+      await withFeedback(btn, '导入中', async () => {
+        const res = await api('/api/subscriptions/import-from-tomato', { method: 'POST' });
+        await Promise.all([loadSubscriptions(), loadOverview(), loadLogs()]);
+        showToast(res.imported > 0 ? `已导入 ${res.imported} 本` : `扫描 ${res.total_scanned} 本，均已在列表中`);
+      });
+    }
+
+    async function triggerUpdate(btn) {
+      await withFeedback(btn, '启动中', async () => {
+        const res = await api('/api/actions/update-now', { method: 'POST', body: JSON.stringify({}) });
+        showToast(res.message || '已开始检查更新');
+        boostPolling();
+        await loadOverview();
+      });
+    }
+
+    async function updateOne(btn, book_id) {
+      await withFeedback(btn, '启动中', async () => {
+        const res = await api('/api/actions/update-now', {
+          method: 'POST',
+          body: JSON.stringify({ book_ids: [book_id], force: true }),
+        });
+        showToast(res.message || '已开始更新');
+        boostPolling();
+        await loadOverview();
+      });
+    }
+
+    async function triggerSync(btn, force) {
+      await withFeedback(btn, '同步中', async () => {
+        const res = await api('/api/actions/sync-now', {
+          method: 'POST',
+          body: JSON.stringify({ force }),
+        });
+        showToast(res.message || '已开始同步');
+        boostPolling();
+        await loadOverview();
+      });
+    }
+
+    async function syncOne(btn, book_id) {
+      await withFeedback(btn, '同步中', async () => {
+        const res = await api('/api/actions/sync-now', {
+          method: 'POST',
+          body: JSON.stringify({ book_ids: [book_id], force: true }),
+        });
+        showToast(res.message || '已开始同步');
+        boostPolling();
+        await loadOverview();
+      });
+    }
+
+    async function probeMofei(btn) {
+      await withFeedback(btn, '探测中', async () => {
+        const s = await api('/api/actions/probe-mofei', { method: 'POST' });
+        await loadOverview();
+        showToast(s.online ? `M4 在线（${s.host} v${s.version}）` : 'M4 离线', !s.online);
+      });
+    }
+
+    async function loadMofeiFiles(btn) {
+      const dir = document.getElementById('cfgTargetDir').value.trim() || '/番茄';
+      await withFeedback(btn, '读取中', async () => {
+        const res = await api(`/api/mofei/files?path=${encodeURIComponent(dir)}`);
+        document.getElementById('mofeiFilesPath').textContent = res.path;
+        const items = res.items || [];
+        document.getElementById('mofeiFilesBody').innerHTML = items.length
+          ? `<div class="file-list">${items.map(it => `
+              <div class="file-chip">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.name)}</span>
+                <span class="sub-text" style="margin:0;">${it.isDir ? '目录' : fmtSize(it.size)}</span>
+              </div>
+            `).join('')}</div>`
+          : '<div class="sub-text">目录为空</div>';
+        document.getElementById('mofeiFilesCard').style.display = 'block';
+      });
+    }
+
+    async function saveSettings(btn) {
+      const payload = {
+        mofei_host: document.getElementById('cfgMofeiHost').value.trim(),
+        mofei_target_dir: document.getElementById('cfgTargetDir').value.trim() || '/番茄',
+        default_book_format: document.getElementById('cfgFormat').value,
+        update_cron: document.getElementById('cfgCron').value.trim(),
+        mofei_poll_seconds: Number(document.getElementById('cfgPoll').value) || 4,
+        tomato_base_url: document.getElementById('cfgTomatoUrl').value.trim(),
+        mofei_auto_discover: document.getElementById('cfgAutoDiscover').checked,
+        auto_sync_on_connect: document.getElementById('cfgAutoSync').checked,
+        auto_update_enabled: document.getElementById('cfgAutoUpdate').checked,
+      };
+      await withFeedback(btn, '保存中', async () => {
+        await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+        await loadOverview();
+        showToast('已保存');
+      });
+    }
+
+    async function refreshAll() {
+      await Promise.all([loadOverview(), loadSubscriptions()]);
+      if (document.getElementById('tab-logs').classList.contains('active')) {
+        await loadLogs();
+      }
+    }
+
+    refreshAll().then(schedulePoll);
+  </script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+services:
+  # 官方原版镜像：保留作者闭源核心接口，可随时 docker compose pull 跟随上游升级
+  tomato-downloader:
+    # NAS 轻量/Alpine 系统也可换用 latest-musl
+    image: zhongbai233/tomato-novel-downloader-webui:latest
+    container_name: tomato-novel-downloader
+    restart: unless-stopped
+    # 使用默认 bridge (docker0)：兼容飞牛/软路由透明代理分流，且在 Docker 管理器正常显示端口链接
+    network_mode: bridge
+    ports:
+      - "${TOMATO_PORT:-18423}:18423"
+    dns:
+      - 223.5.5.5
+      - 119.29.29.29
+    environment:
+      - TZ=Asia/Shanghai
+      - TOMATO_WEB_ADDR=0.0.0.0:18423
+      - TOMATO_DATA_DIR=/data
+      - TOMATO_WEB_PASSWORD=${TOMATO_WEB_PASSWORD:-}
+      - TOMATO_WEB_ALLOWED_HOSTS=tomato-downloader,${TOMATO_WEB_ALLOWED_HOSTS:-}
+    volumes:
+      - ${DATA_DIR:-./data}:/data
+      - ${BOOKS_DIR:-./books}:/books
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # 伴随服务：番茄定时追更订阅 + 墨菲 M4（国内版）局域网监控与保进度传书
+  tomato-mofei:
+    build: .
+    container_name: tomato-mofei
+    restart: unless-stopped
+    network_mode: bridge
+    links:
+      - tomato-downloader
+    ports:
+      - "${APP_PORT:-18424}:18424"
+    depends_on:
+      - tomato-downloader
+    volumes:
+      - ${DATA_DIR:-./data}:/data:ro
+      - ${BOOKS_DIR:-./books}:/books:ro
+      - ${STATE_DIR:-./state}:/state
+    environment:
+      - TZ=Asia/Shanghai
+      - APP_PORT=18424
+      - TOMATO_BASE_URL=http://tomato-downloader:18423
+      - TOMATO_PASSWORD=${TOMATO_WEB_PASSWORD:-}
+      - TOMATO_DATA_DIR=/data
+      - STATE_DB_PATH=/state/tomato_mofei.db
+      - MOFEI_HOST=${MOFEI_HOST:-}
+      - MOFEI_AUTO_DISCOVER=${MOFEI_AUTO_DISCOVER:-true}
+      - MOFEI_TARGET_DIR=${MOFEI_TARGET_DIR:-/番茄}
+      - DEFAULT_BOOK_FORMAT=${DEFAULT_BOOK_FORMAT:-epub}
+      - UPDATE_CRON=${UPDATE_CRON:-0 3 * * *}
+      - MOFEI_POLL_SECONDS=${MOFEI_POLL_SECONDS:-4}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

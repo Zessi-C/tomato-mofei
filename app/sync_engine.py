@@ -1,0 +1,591 @@
+"""Core orchestration: Tomato scheduled updates + MoFei M4 online watcher & diff sync."""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.config import EnvSettings
+from app.db import Database, utc_now_iso
+from app.mofei_client import (
+    MofeiClient,
+    MofeiDeviceInfo,
+    discover_mofei_host,
+    normalize_mofei_path,
+)
+from app.tomato_client import TomatoClient
+
+
+@dataclass
+class DeviceMonitorState:
+    online: bool = False
+    host: str = ""
+    uid: str = ""
+    version: str = ""
+    language: str = ""
+    last_seen_at: str = ""
+    last_checked_at: str = ""
+    syncing: bool = False
+    updating: bool = False
+    synced_this_session: bool = False
+    consecutive_misses: int = 0
+    last_sync_at: str = ""
+    last_sync_summary: str = ""
+    last_update_at: str = ""
+    last_update_summary: str = ""
+    sync_progress: dict[str, Any] | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "online": self.online,
+            "host": self.host,
+            "uid": self.uid,
+            "version": self.version,
+            "language": self.language,
+            "last_seen_at": self.last_seen_at,
+            "last_checked_at": self.last_checked_at,
+            "syncing": self.syncing,
+            "updating": self.updating,
+            "synced_this_session": self.synced_this_session,
+            "last_sync_at": self.last_sync_at,
+            "last_sync_summary": self.last_sync_summary,
+            "last_update_at": self.last_update_at,
+            "last_update_summary": self.last_update_summary,
+            "sync_progress": self.sync_progress,
+        }
+
+
+class SyncEngine:
+    def __init__(self, db: Database, env_settings: EnvSettings) -> None:
+        self.db = db
+        self.env_settings = env_settings
+        self.state = DeviceMonitorState()
+        self._state_lock = threading.RLock()
+        self._update_lock = threading.Lock()
+        self._sync_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._watcher_thread: threading.Thread | None = None
+        self._last_mdns_try = 0.0
+
+    # ---------- Clients ----------
+
+    def _make_tomato_client(self) -> TomatoClient:
+        s = self.db.get_settings()
+        return TomatoClient(
+            s.tomato_base_url,
+            password=s.tomato_password,
+            data_dir=self.env_settings.tomato_data_dir,
+        )
+
+    def _resolve_mofei_client(self, *, allow_mdns: bool = True) -> tuple[MofeiClient | None, MofeiDeviceInfo | None]:
+        s = self.db.get_settings()
+        candidates: list[str] = []
+        if s.mofei_host.strip():
+            candidates.append(s.mofei_host.strip())
+        if self.state.host and self.state.host not in candidates:
+            candidates.append(self.state.host)
+
+        for host in candidates:
+            client = MofeiClient(host)
+            info = client.probe(timeout=2.0)
+            if info:
+                return client, info
+
+        if allow_mdns and s.mofei_auto_discover:
+            now = time.monotonic()
+            # Avoid hammering mDNS more than once every 15s when offline
+            if now - self._last_mdns_try >= 15.0:
+                self._last_mdns_try = now
+                discovered = discover_mofei_host(timeout=2.0)
+                if discovered and discovered not in candidates:
+                    client = MofeiClient(discovered)
+                    info = client.probe(timeout=2.0)
+                    if info:
+                        return client, info
+        return None, None
+
+    # ---------- Background M4 Watcher ----------
+
+    def start_watcher(self) -> None:
+        if self._watcher_thread and self._watcher_thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._watcher_thread = threading.Thread(
+            target=self._watch_loop, name="mofei-watcher", daemon=True
+        )
+        self._watcher_thread.start()
+
+    def stop_watcher(self) -> None:
+        self._stop_event.set()
+        if self._watcher_thread and self._watcher_thread.is_alive():
+            self._watcher_thread.join(timeout=5.0)
+
+    def _watch_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.poll_mofei_once()
+            except Exception as exc:
+                self.db.add_log("device", f"M4 监控轮询异常: {exc}", level="error")
+            poll_interval = max(2, self.db.get_settings().mofei_poll_seconds)
+            self._stop_event.wait(poll_interval)
+
+    def poll_mofei_once(self) -> dict[str, Any]:
+        now_iso = utc_now_iso()
+        client, info = self._resolve_mofei_client(allow_mdns=True)
+        should_trigger_sync = False
+
+        with self._state_lock:
+            self.state.last_checked_at = now_iso
+            if info and client:
+                was_offline = not self.state.online
+                self.state.online = True
+                self.state.consecutive_misses = 0
+                self.state.host = info.host
+                self.state.uid = info.uid
+                self.state.version = info.version
+                self.state.language = info.language
+                self.state.last_seen_at = now_iso
+
+                if was_offline:
+                    self.db.add_log(
+                        "device",
+                        f"检测到墨菲 M4 上线（{info.host}，固件 v{info.version}，UID {info.uid}）",
+                    )
+
+                settings = self.db.get_settings()
+                if (
+                    settings.auto_sync_on_connect
+                    and not self.state.synced_this_session
+                    and not self.state.syncing
+                ):
+                    should_trigger_sync = True
+            else:
+                self.state.consecutive_misses += 1
+                if self.state.online and self.state.consecutive_misses >= 2:
+                    self.state.online = False
+                    self.state.synced_this_session = False
+                    self.db.add_log("device", "墨菲 M4 已退出网页传输模式（离线）")
+
+        if should_trigger_sync and client:
+            # Run sync in a worker thread so status polling remains responsive
+            threading.Thread(
+                target=self.run_mofei_sync,
+                kwargs={"trigger": "auto", "force": False},
+                name="mofei-auto-sync",
+                daemon=True,
+            ).start()
+
+        with self._state_lock:
+            return self.state.to_dict()
+
+    # ---------- Tomato Subscription Updates ----------
+
+    def refresh_local_artifacts(self, tomato: TomatoClient | None = None) -> int:
+        """Scan shared `/data` folder to match existing local `.epub`/`.txt` files for all subscriptions."""
+        owns_client = tomato is None
+        client = tomato or self._make_tomato_client()
+        found = 0
+        try:
+            for sub in self.db.list_subscriptions():
+                artifact = client.find_local_book_file(
+                    sub["book_id"], sub["book_name"], sub["format"]
+                )
+                if artifact:
+                    found += 1
+                    patch: dict[str, Any] = {
+                        "local_file_path": str(artifact.path),
+                        "local_size": artifact.size,
+                        "local_sha256": artifact.sha256,
+                        "local_mtime": artifact.mtime_iso,
+                    }
+                    if artifact.latest_chapter:
+                        patch["latest_chapter"] = artifact.latest_chapter
+                    if artifact.author and not sub.get("author"):
+                        patch["author"] = artifact.author
+                    if artifact.chapter_count and not sub.get("local_chapters"):
+                        patch["local_chapters"] = artifact.chapter_count
+                    if not sub.get("last_updated_at") and artifact.mtime_iso:
+                        patch["last_updated_at"] = artifact.mtime_iso
+                    self.db.update_subscription_fields(sub["book_id"], **patch)
+            return found
+        finally:
+            if owns_client:
+                client.close()
+
+    def run_tomato_update_cycle(
+        self,
+        *,
+        book_ids: list[str] | None = None,
+        force_download: bool = False,
+        trigger: str = "manual",
+    ) -> dict[str, Any]:
+        """Check updates via official Tomato WebUI and serially update subscribed books."""
+        if not self._update_lock.acquire(blocking=False):
+            return {"ok": False, "message": "已有更新任务正在执行中"}
+
+        with self._state_lock:
+            self.state.updating = True
+
+        updated_books: list[str] = []
+        skipped_books: list[str] = []
+        failed_books: list[dict[str, str]] = []
+        tomato = self._make_tomato_client()
+
+        try:
+            self.db.add_log("update", f"开始执行番茄追更检查（触发方式：{trigger}）")
+            subs = self.db.list_subscriptions()
+            if book_ids:
+                target_set = set(book_ids)
+                subs = [s for s in subs if s["book_id"] in target_set]
+            else:
+                subs = [s for s in subs if s["enabled"]]
+
+            if not subs:
+                summary = "当前没有启用的订阅书籍"
+                self._record_update_summary(summary)
+                return {"ok": True, "updated": [], "skipped": [], "failed": [], "summary": summary}
+
+            # Scan remote updates for already-downloaded local books
+            update_map: dict[str, Any] = {}
+            try:
+                rows = tomato.scan_updates()
+                update_map = {r.book_id: r for r in rows}
+            except Exception as exc:
+                self.db.add_log(
+                    "update",
+                    f"扫描远端章节更新失败（将对缺失本地文件或强制更新的书籍继续尝试）：{exc}",
+                    level="warn",
+                )
+
+            now_iso = utc_now_iso()
+            for sub in subs:
+                bid = sub["book_id"]
+                bname = sub["book_name"]
+                fmt = sub["format"]
+                row = update_map.get(bid)
+                artifact = tomato.find_local_book_file(bid, bname, fmt)
+
+                if row:
+                    self.db.update_subscription_fields(
+                        bid,
+                        local_chapters=row.local_total,
+                        remote_chapters=row.remote_total,
+                        last_checked_at=now_iso,
+                    )
+                else:
+                    self.db.update_subscription_fields(bid, last_checked_at=now_iso)
+
+                needs_update = force_download or (artifact is None) or (row is not None and row.has_update)
+                if not needs_update:
+                    skipped_books.append(bname)
+                    self.db.update_subscription_fields(
+                        bid,
+                        local_file_path=str(artifact.path) if artifact else sub["local_file_path"],
+                        local_size=artifact.size if artifact else sub["local_size"],
+                        local_sha256=artifact.sha256 if artifact else sub["local_sha256"],
+                        last_update_status="up_to_date",
+                        last_update_message="已是最新章节",
+                    )
+                    continue
+
+                try:
+                    reason = (
+                        "强制更新"
+                        if force_download
+                        else ("本地尚未下载" if artifact is None else f"发现 {row.new_count} 个新章节")
+                    )
+                    self.db.add_log("update", f"开始更新《{bname}》({fmt.upper()})：{reason}", book_id=bid)
+                    self.db.update_subscription_fields(
+                        bid, last_update_status="running", last_update_message=f"正在下载：{reason}"
+                    )
+
+                    job = tomato.download_or_update_book(
+                        bid, preferred_format=fmt, preferred_book_name=bname
+                    )
+                    resolved_title = str(job.get("title") or bname)
+                    resolved_author = str(job.get("author") or sub["author"])
+                    new_artifact = tomato.find_local_book_file(bid, resolved_title, fmt) or tomato.find_local_book_file(
+                        bid, bname, fmt
+                    )
+                    if not new_artifact:
+                        raise RuntimeError(
+                            f"下载任务已完成，但未在 {tomato.resolve_save_dir()} 找到对应的 .{fmt} 文件"
+                        )
+
+                    self.db.update_subscription_fields(
+                        bid,
+                        book_name=resolved_title,
+                        author=resolved_author or new_artifact.author,
+                        local_file_path=str(new_artifact.path),
+                        local_size=new_artifact.size,
+                        local_sha256=new_artifact.sha256,
+                        local_mtime=new_artifact.mtime_iso,
+                        latest_chapter=new_artifact.latest_chapter or sub.get("latest_chapter", ""),
+                        local_chapters=(
+                            row.remote_total
+                            if row and row.remote_total
+                            else (new_artifact.chapter_count or sub["local_chapters"])
+                        ),
+                        last_updated_at=utc_now_iso(),
+                        last_update_status="done",
+                        last_update_message="已更新",
+                    )
+                    updated_books.append(resolved_title)
+                    self.db.add_log(
+                        "update",
+                        f"《{resolved_title}》更新完成（{new_artifact.path.name}，{new_artifact.size / 1024:.1f} KB）",
+                        book_id=bid,
+                    )
+                except Exception as exc:
+                    failed_books.append({"book_id": bid, "book_name": bname, "error": str(exc)})
+                    self.db.update_subscription_fields(
+                        bid, last_update_status="failed", last_update_message=str(exc)
+                    )
+                    self.db.add_log("update", f"《{bname}》更新失败：{exc}", level="error", book_id=bid)
+
+            summary = (
+                f"更新 {len(updated_books)} 本，已是最新 {len(skipped_books)} 本，失败 {len(failed_books)} 本"
+            )
+            self._record_update_summary(summary)
+            self.db.add_log("update", f"番茄追更结束：{summary}")
+
+            # If M4 happens to be online right now and books changed, allow syncing again
+            if updated_books:
+                with self._state_lock:
+                    self.state.synced_this_session = False
+
+            return {
+                "ok": len(failed_books) == 0,
+                "updated": updated_books,
+                "skipped": skipped_books,
+                "failed": failed_books,
+                "summary": summary,
+            }
+        finally:
+            tomato.close()
+            with self._state_lock:
+                self.state.updating = False
+            self._update_lock.release()
+
+    def _record_update_summary(self, summary: str) -> None:
+        with self._state_lock:
+            self.state.last_update_at = utc_now_iso()
+            self.state.last_update_summary = summary
+
+    # ---------- MoFei M4 Diff & Sync ----------
+
+    def run_mofei_sync(
+        self,
+        *,
+        book_ids: list[str] | None = None,
+        force: bool = False,
+        trigger: str = "manual",
+    ) -> dict[str, Any]:
+        """Compare NAS local novels with MoFei M4 and transfer updated books preserving reading progress."""
+        if not self._sync_lock.acquire(blocking=False):
+            return {"ok": False, "message": "M4 正在同步中，请稍候"}
+
+        with self._state_lock:
+            self.state.syncing = True
+
+        synced: list[dict[str, Any]] = []
+        skipped: list[str] = []
+        failed: list[dict[str, str]] = []
+
+        try:
+            client, info = self._resolve_mofei_client(allow_mdns=True)
+            if not client or not info:
+                msg = "未检测到在线的墨菲 M4，请先在 M4 上打开「传输 - 网页」"
+                self.db.add_log("sync", msg, level="warn")
+                return {"ok": False, "message": msg}
+
+            with self._state_lock:
+                self.state.online = True
+                self.state.host = info.host
+                self.state.uid = info.uid
+                self.state.version = info.version
+                self.state.language = info.language
+                self.state.last_seen_at = utc_now_iso()
+
+            self.refresh_local_artifacts()
+            settings = self.db.get_settings()
+            default_dir = settings.normalized_target_dir()
+
+            subs = self.db.list_subscriptions()
+            if book_ids:
+                target_set = set(book_ids)
+                subs = [s for s in subs if s["book_id"] in target_set]
+            else:
+                subs = [s for s in subs if s["enabled"] and s["auto_sync"]]
+
+            if not subs:
+                summary = "没有需要同步的订阅书籍"
+                self._record_sync_summary(summary, mark_session_done=True)
+                return {"ok": True, "synced": [], "skipped": [], "failed": [], "summary": summary}
+
+            self.db.add_log("sync", f"开始向墨菲 M4（{info.host}）比对同步（触发：{trigger}）")
+
+            # Pre-plan which books need syncing so we can report accurate (i / total) progress
+            dir_cache: dict[str, dict[str, int]] = {}
+            pending_tasks: list[tuple[dict[str, Any], str, str]] = []
+
+            for sub in subs:
+                bid = sub["book_id"]
+                bname = sub["book_name"]
+                local_path = sub["local_file_path"]
+                local_size = int(sub["local_size"] or 0)
+                local_sha = str(sub["local_sha256"] or "")
+                target_dir = normalize_mofei_path(sub["target_dir"] or default_dir)
+                remote_name = sub["remote_filename"]
+
+                if not local_path:
+                    skipped.append(bname)
+                    self.db.update_subscription_fields(
+                        bid, last_sync_status="no_local", last_sync_message="NAS 上暂无本地文件"
+                    )
+                    continue
+
+                if target_dir not in dir_cache:
+                    client.ensure_dir(target_dir)
+                    items = client.list_files(target_dir)
+                    dir_cache[target_dir] = {it.name: it.size for it in items if not it.is_dir}
+
+                remote_files = dir_cache[target_dir]
+                remote_size = remote_files.get(remote_name)
+
+                needs_sync, reason = should_sync_book(
+                    local_sha=local_sha,
+                    local_size=local_size,
+                    last_synced_sha=str(sub["last_synced_sha256"] or ""),
+                    remote_size=remote_size,
+                    force=force,
+                )
+
+                if not needs_sync:
+                    skipped.append(bname)
+                    self.db.update_subscription_fields(
+                        bid, last_sync_status="up_to_date", last_sync_message="与 M4 一致，无需传输"
+                    )
+                    continue
+
+                pending_tasks.append((sub, target_dir, reason))
+
+            stage_labels = {
+                "backing_up": "备份进度",
+                "uploading": "上传中",
+                "restoring_index": "写回索引与进度",
+            }
+            total_tasks = len(pending_tasks)
+
+            for idx, (sub, target_dir, reason) in enumerate(pending_tasks, start=1):
+                bid = sub["book_id"]
+                bname = sub["book_name"]
+                local_path = sub["local_file_path"]
+                local_sha = str(sub["local_sha256"] or "")
+                remote_name = sub["remote_filename"]
+
+                def _on_stage(stage: str, sent: int, total: int, _bid=bid, _bname=bname, _idx=idx) -> None:
+                    pct = int(min(100, max(0, round(sent * 100 / total)))) if total > 0 else 0
+                    with self._state_lock:
+                        self.state.sync_progress = {
+                            "book_id": _bid,
+                            "book_name": _bname,
+                            "stage": stage,
+                            "stage_label": stage_labels.get(stage, stage),
+                            "book_index": _idx,
+                            "book_total": total_tasks,
+                            "bytes_sent": sent,
+                            "bytes_total": total,
+                            "percent": pct,
+                        }
+
+                try:
+                    self.db.add_log(
+                        "sync",
+                        f"同步《{bname}》-> {target_dir}/{remote_name}（原因：{reason}）",
+                        book_id=bid,
+                    )
+                    result = client.sync_book_preserve_progress(
+                        local_path=local_path,
+                        target_dir=target_dir,
+                        remote_filename=remote_name,
+                        on_stage=_on_stage,
+                    )
+                    if result.backup_header:
+                        self.db.save_progress_backup(
+                            result.book_path,
+                            result.format,
+                            result.previous_progress_permille or 0,
+                            result.backup_header,
+                        )
+                    dir_cache[target_dir][remote_name] = result.uploaded_bytes
+                    self.db.update_subscription_fields(
+                        bid,
+                        last_synced_sha256=local_sha,
+                        last_synced_size=result.uploaded_bytes,
+                        last_synced_at=utc_now_iso(),
+                        last_sync_status="synced",
+                        last_sync_message=result.detail,
+                    )
+                    synced.append(
+                        {
+                            "book_id": bid,
+                            "book_name": bname,
+                            "book_path": result.book_path,
+                            "bytes": result.uploaded_bytes,
+                            "progress_preserved": result.progress_preserved,
+                            "detail": result.detail,
+                        }
+                    )
+                    self.db.add_log("sync", f"《{bname}》同步完成：{result.detail}", book_id=bid)
+                except Exception as exc:
+                    failed.append({"book_id": bid, "book_name": bname, "error": str(exc)})
+                    self.db.update_subscription_fields(
+                        bid, last_sync_status="failed", last_sync_message=str(exc)
+                    )
+                    self.db.add_log("sync", f"《{bname}》同步失败：{exc}", level="error", book_id=bid)
+
+            summary = f"已传输 {len(synced)} 本，无需更新 {len(skipped)} 本，失败 {len(failed)} 本"
+            self._record_sync_summary(summary, mark_session_done=(len(failed) == 0))
+            self.db.add_log("sync", f"墨菲 M4 同步完成：{summary}")
+            return {
+                "ok": len(failed) == 0,
+                "synced": synced,
+                "skipped": skipped,
+                "failed": failed,
+                "summary": summary,
+            }
+        finally:
+            with self._state_lock:
+                self.state.syncing = False
+                self.state.sync_progress = None
+            self._sync_lock.release()
+
+    def _record_sync_summary(self, summary: str, *, mark_session_done: bool) -> None:
+        with self._state_lock:
+            self.state.last_sync_at = utc_now_iso()
+            self.state.last_sync_summary = summary
+            if mark_session_done:
+                self.state.synced_this_session = True
+
+
+def should_sync_book(
+    *,
+    local_sha: str,
+    local_size: int,
+    last_synced_sha: str,
+    remote_size: int | None,
+    force: bool = False,
+) -> tuple[bool, str]:
+    if force:
+        return True, "手动强制同步"
+    if remote_size is None:
+        return True, "M4 尚未存在该书"
+    if local_sha and last_synced_sha != local_sha:
+        return True, "NAS 本地书籍内容已更新"
+    if local_size > 0 and remote_size != local_size:
+        return True, f"文件大小不一致（NAS {local_size}B vs M4 {remote_size}B）"
+    return False, "已是最新"
