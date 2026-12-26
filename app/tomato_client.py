@@ -39,6 +39,7 @@ class LocalBookArtifact:
     latest_chapter: str = ""
     author: str = ""
     chapter_count: int = 0
+    is_finished: bool | None = None
 
 
 def compute_sha256(path: Path) -> str:
@@ -105,7 +106,33 @@ class TomatoClient:
         resp = self._request("GET", "/api/search", params={"q": q})
         resp.raise_for_status()
         data = resp.json()
-        return data.get("items") or []
+        items = data.get("items") or []
+        enriched: list[dict[str, Any]] = []
+        for item in items:
+            if isinstance(item, dict):
+                copy = dict(item)
+                if copy.get("finished") is None:
+                    copy["finished"] = parse_finished_from_raw(copy)
+                enriched.append(copy)
+        return enriched
+
+    def preview_book(self, book_id: str, timeout_seconds: float = 20.0) -> dict[str, Any] | None:
+        """Query official Tomato WebUI `/api/preview/{book_id}` for authoritative metadata (incl. finished status)."""
+        bid = str(book_id or "").strip()
+        if not bid:
+            return None
+        try:
+            resp = self._request("GET", f"/api/preview/{bid}", timeout=timeout_seconds)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            if not isinstance(data, dict):
+                return None
+            if data.get("finished") is None:
+                data["finished"] = parse_finished_from_raw(data)
+            return data
+        except Exception:
+            return None
 
     def get_config(self) -> dict[str, Any]:
         resp = self._request("GET", "/api/config")
@@ -328,8 +355,9 @@ class TomatoClient:
             .astimezone()
             .isoformat(timespec="seconds")
         )
-        status_author, status_chapters = _read_fast_status_meta(save_dir, book_id)
-        latest_chapter = _extract_latest_chapter(best)
+        status_author, status_chapters, status_finished = _read_fast_status_meta(save_dir, book_id)
+        latest_chapter, file_finished = _extract_local_book_info(best)
+        resolved_finished = status_finished if status_finished is not None else file_finished
         return LocalBookArtifact(
             path=best,
             size=st.st_size,
@@ -338,13 +366,153 @@ class TomatoClient:
             latest_chapter=latest_chapter,
             author=status_author,
             chapter_count=status_chapters,
+            is_finished=resolved_finished,
         )
 
 
-def _read_fast_status_meta(save_dir: Path, book_id: str) -> tuple[str, int]:
-    """Read author & chapter_count from the first 4KB of status.json without parsing 30MB+ payloads."""
+def parse_finished_from_raw(payload: Any) -> bool | None:
+    """Infer Fanqie/Tomato completion status (`True`=已完结, `False`=连载中, `None`=未知) from API JSON."""
+    if not isinstance(payload, dict):
+        return None
+
+    # Gather candidate dicts in priority order (top-level, raw, nested book_data/book_info)
+    maps: list[dict[str, Any]] = [payload]
+    for nested_key in ("raw", "book_data", "book_info", "book", "data", "page"):
+        sub = payload.get(nested_key)
+        if isinstance(sub, dict):
+            maps.append(sub)
+            for inner_key in ("book_data", "book_info", "book", "data"):
+                inner = sub.get(inner_key)
+                if isinstance(inner, dict):
+                    maps.append(inner)
+        elif isinstance(sub, list) and sub and isinstance(sub[0], dict):
+            maps.append(sub[0])
+
+    for m in maps:
+        res = _parse_finished_single_map(m)
+        if res is not None:
+            return res
+    return None
+
+
+def _parse_finished_text(text: str) -> bool | None:
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    if "未完结" in cleaned or "连载" in cleaned:
+        return False
+    if "完结" in cleaned:
+        return True
+    low = cleaned.lower()
+    if low in ("true", "yes", "finished", "end", "completed", "serial_end"):
+        return True
+    if low in ("false", "no", "ongoing", "serialize", "serializing", "serial"):
+        return False
+    return None
+
+
+def _parse_finished_single_map(m: dict[str, Any]) -> bool | None:
+    # 1. Explicit boolean / binary completion flags
+    for key in ("finished", "is_finished", "is_finish", "is_end", "isEnd", "finish"):
+        if key not in m or m[key] is None:
+            continue
+        val = m[key]
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, int):
+            if val in (1, 2):
+                return True
+            if val == 0:
+                return False
+        if isinstance(val, str):
+            s = val.strip()
+            if s in ("1", "2"):
+                return True
+            if s == "0":
+                return False
+            parsed = _parse_finished_text(s)
+            if parsed is not None:
+                return parsed
+
+    # 2. Fanqie `creation_status`: 0 = 已完结, 1 = 连载中
+    for key in ("creation_status", "creationStatus"):
+        if key not in m or m[key] is None:
+            continue
+        val = m[key]
+        if isinstance(val, bool):
+            continue
+        if isinstance(val, int):
+            if val == 0:
+                return True
+            if val == 1:
+                return False
+        if isinstance(val, str):
+            s = val.strip()
+            if s == "0":
+                return True
+            if s == "1":
+                return False
+            parsed = _parse_finished_text(s)
+            if parsed is not None:
+                return parsed
+
+    # 3. Strong finish timestamp
+    for key in ("creation_latest_finish_time", "finish_time"):
+        val = m.get(key)
+        if val is not None:
+            try:
+                if int(str(val).strip()) > 0:
+                    return True
+            except (ValueError, TypeError):
+                pass
+
+    # 4. update_status: 1 = still updating
+    for key in ("update_status", "updateStatus"):
+        val = m.get(key)
+        if val is not None:
+            try:
+                if int(str(val).strip()) == 1:
+                    return False
+            except (ValueError, TypeError):
+                pass
+
+    # 5. Enum status fields (2 = 完结; text labels like "已完结"/"连载中")
+    for key in ("status", "book_status", "serial_status", "serialStatus", "finish_status", "finishStatus"):
+        if key not in m or m[key] is None:
+            continue
+        val = m[key]
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, int):
+            if val == 2:
+                return True
+        if isinstance(val, str):
+            s = val.strip()
+            if s == "2":
+                return True
+            parsed = _parse_finished_text(s)
+            if parsed is not None:
+                return parsed
+
+    # 6. `end` field (only trust True, because Tomato sets end=False when finished is None)
+    if m.get("end") is True:
+        return True
+
+    # 7. Tags containing "已完结"
+    for key in ("tags", "tag", "category_tags"):
+        val = m.get(key)
+        if isinstance(val, str) and "已完结" in val:
+            return True
+        if isinstance(val, list) and any(isinstance(x, str) and "已完结" in x for x in val):
+            return True
+
+    return None
+
+
+def _read_fast_status_meta(save_dir: Path, book_id: str) -> tuple[str, int, bool | None]:
+    """Read author, chapter_count & finished from head+tail (4KB each) of status.json without parsing 30MB+ payloads."""
     if not book_id:
-        return "", 0
+        return "", 0, None
     candidates = [save_dir / book_id / "status.json"]
     if not candidates[0].is_file():
         candidates = list(save_dir.glob(f"{book_id}_*/status.json"))
@@ -352,44 +520,84 @@ def _read_fast_status_meta(save_dir: Path, book_id: str) -> tuple[str, int]:
         if not p.is_file():
             continue
         try:
+            size = p.stat().st_size
             with p.open("rb") as f:
                 head = f.read(4096).decode("utf-8", errors="ignore")
-            author_m = re.search(r'"author"\s*:\s*"([^"]*)"', head)
-            chap_m = re.search(r'"chapter_count"\s*:\s*(\d+)', head)
+                tail = ""
+                if size > 4096:
+                    f.seek(max(0, size - 4096))
+                    tail = f.read(4096).decode("utf-8", errors="ignore")
+            sample = head + "\n" + tail
+            author_m = re.search(r'"author"\s*:\s*"([^"]*)"', sample)
+            chap_m = re.search(r'"chapter_count"\s*:\s*(\d+)', sample)
+            fin_m = re.search(r'"finished"\s*:\s*(true|false|null)', sample)
+            end_m = re.search(r'"end"\s*:\s*(true|false)', sample)
+            is_finished: bool | None = None
+            if fin_m:
+                raw_fin = fin_m.group(1)
+                if raw_fin == "true":
+                    is_finished = True
+                elif raw_fin == "false":
+                    is_finished = False
+            if is_finished is None and end_m and end_m.group(1) == "true":
+                is_finished = True
             return (
                 author_m.group(1) if author_m else "",
                 int(chap_m.group(1)) if chap_m else 0,
+                is_finished,
             )
         except Exception:
             pass
-    return "", 0
+    return "", 0, None
 
 
-def _extract_latest_chapter(path: Path) -> str:
+def _extract_local_book_info(path: Path) -> tuple[str, bool | None]:
+    """Extract (latest_chapter, is_finished) from a local `.epub` or `.txt` file."""
     ext = path.suffix.lower()
     if ext == ".epub":
         try:
             meta = parse_epub_metadata(path)
+            latest = ""
             for title, _ in reversed(meta.toc_entries):
                 cleaned = title.strip()
                 if cleaned:
-                    return cleaned
+                    latest = cleaned
+                    break
+            is_finished: bool | None = None
+            for subj in meta.subjects:
+                parsed = _parse_finished_text(subj)
+                if parsed is True:
+                    is_finished = True
+                    break
+            return latest, is_finished
         except Exception:
-            return ""
+            return "", None
     elif ext == ".txt":
         try:
             size = path.stat().st_size
-            read_len = min(size, 65536)
+            is_finished = None
             with path.open("rb") as f:
+                head = f.read(min(size, 4096)).decode("utf-8", errors="ignore")
+                m_status = re.search(r"状态\s*[:：]\s*([^\r\n]{1,20})", head)
+                if m_status:
+                    is_finished = _parse_finished_text(m_status.group(1))
+                read_len = min(size, 65536)
                 if size > read_len:
                     f.seek(size - read_len)
+                else:
+                    f.seek(0)
                 tail = f.read(read_len).decode("utf-8", errors="ignore")
             matches = re.findall(r"(?m)^\s*(第[\d零一二三四五六七八九十百千万两]+[章节卷回][^\r\n]{0,60})", tail)
-            if matches:
-                return matches[-1].strip()
+            latest = matches[-1].strip() if matches else ""
+            return latest, is_finished
         except Exception:
-            return ""
-    return ""
+            return "", None
+    return "", None
+
+
+def _extract_latest_chapter(path: Path) -> str:
+    latest, _ = _extract_local_book_info(path)
+    return latest
 
 
 def _pick_option(options: list[Any], preferred: str) -> str | None:

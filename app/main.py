@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -44,6 +43,7 @@ class SubscriptionCreate(BaseModel):
     target_dir: str = ""
     enabled: bool = True
     auto_sync: bool = True
+    is_finished: bool | None = None
 
 
 class SubscriptionPatch(BaseModel):
@@ -54,6 +54,7 @@ class SubscriptionPatch(BaseModel):
     target_dir: str | None = None
     enabled: bool | None = None
     auto_sync: bool | None = None
+    is_finished: bool | None = None
 
 
 class TriggerActionReq(BaseModel):
@@ -93,7 +94,7 @@ class AppContainer:
             )
             trigger = CronTrigger.from_crontab("0 3 * * *")
         self.scheduler.add_job(
-            self.engine.run_tomato_update_cycle,
+            self.engine.enqueue_tomato_update,
             trigger=trigger,
             id="daily_tomato_update",
             kwargs={"trigger": "schedule"},
@@ -112,6 +113,11 @@ container = AppContainer()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    container.db.reset_inflight_statuses()
+    try:
+        container.engine.refresh_local_artifacts()
+    except Exception:
+        pass
     container.scheduler.start()
     container.reschedule_update_job()
     container.engine.start_watcher()
@@ -172,6 +178,8 @@ def get_overview() -> dict[str, Any]:
             "total": len(subs),
             "enabled": sum(1 for x in subs if x["enabled"]),
             "synced": sum(1 for x in subs if x["last_sync_status"] == "synced"),
+            "finished": sum(1 for x in subs if x.get("is_finished") == 1),
+            "serializing": sum(1 for x in subs if x.get("is_finished") == 0),
         },
     }
 
@@ -223,12 +231,16 @@ def create_subscription(req: SubscriptionCreate) -> dict[str, Any]:
             target_dir=req.target_dir,
             enabled=req.enabled,
             auto_sync=req.auto_sync,
+            is_finished=req.is_finished,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     container.engine.refresh_local_artifacts()
-    container.db.add_log("system", f"添加/更新订阅：《{sub['book_name']}》({sub['format'].upper()})", book_id=sub["book_id"])
-    return container.db.get_subscription(sub["book_id"]) or sub
+    latest = container.db.get_subscription(sub["book_id"]) or sub
+    if latest.get("is_finished") is None:
+        container.engine.refresh_book_meta_async(latest["book_id"])
+    container.db.add_log("system", f"添加/更新订阅：《{latest['book_name']}》({latest['format'].upper()})", book_id=latest["book_id"])
+    return latest
 
 
 @app.patch("/api/subscriptions/{book_id}")
@@ -249,6 +261,8 @@ def patch_subscription(book_id: str, req: SubscriptionPatch) -> dict[str, Any]:
         patch["enabled"] = 1 if patch["enabled"] else 0
     if "auto_sync" in patch:
         patch["auto_sync"] = 1 if patch["auto_sync"] else 0
+    if "is_finished" in patch:
+        patch["is_finished"] = 1 if patch["is_finished"] else 0
     updated = container.db.update_subscription_fields(book_id, **patch)
     assert updated is not None
     return updated
@@ -269,32 +283,49 @@ def import_from_tomato() -> dict[str, Any]:
     tomato = TomatoClient(
         s.tomato_base_url, password=s.tomato_password, data_dir=container.env.tomato_data_dir
     )
+    imported = 0
+    imported_ids: list[str] = []
     try:
         rows = tomato.scan_updates(timeout_seconds=60.0)
     except Exception as exc:
+        tomato.close()
         raise HTTPException(status_code=502, detail=f"连接 Tomato WebUI 失败: {exc}") from exc
+
+    try:
+        for row in rows:
+            if not row.book_id:
+                continue
+            if container.db.get_subscription(row.book_id):
+                continue
+            container.db.upsert_subscription(
+                book_id=row.book_id,
+                book_name=row.book_name or row.book_id,
+                fmt=s.default_book_format,
+            )
+            container.db.update_subscription_fields(
+                row.book_id,
+                local_chapters=row.local_total,
+                remote_chapters=row.remote_total,
+            )
+            imported += 1
+            imported_ids.append(row.book_id)
+
+        container.engine.refresh_local_artifacts(tomato=tomato)
+        for bid in imported_ids:
+            sub = container.db.get_subscription(bid)
+            if sub and sub.get("is_finished") is None:
+                preview = tomato.preview_book(bid, timeout_seconds=10.0)
+                if preview:
+                    patch: dict[str, Any] = {}
+                    if preview.get("finished") is not None:
+                        patch["is_finished"] = bool(preview["finished"])
+                    if preview.get("author") and not sub.get("author"):
+                        patch["author"] = str(preview["author"])
+                    if patch:
+                        container.db.update_subscription_fields(bid, **patch)
     finally:
         tomato.close()
 
-    imported = 0
-    for row in rows:
-        if not row.book_id:
-            continue
-        if container.db.get_subscription(row.book_id):
-            continue
-        container.db.upsert_subscription(
-            book_id=row.book_id,
-            book_name=row.book_name or row.book_id,
-            fmt=s.default_book_format,
-        )
-        container.db.update_subscription_fields(
-            row.book_id,
-            local_chapters=row.local_total,
-            remote_chapters=row.remote_total,
-        )
-        imported += 1
-
-    container.engine.refresh_local_artifacts()
     container.db.add_log("system", f"从 Tomato 本地库导入 {imported} 本订阅书籍")
     return {"ok": True, "imported": imported, "total_scanned": len(rows)}
 
@@ -365,35 +396,21 @@ def update_tomato_download_config(req: TomatoDownloadConfigPatch) -> dict[str, A
 @app.post("/api/actions/update-now")
 def action_update_now(req: TriggerActionReq | None = None) -> dict[str, Any]:
     payload = req or TriggerActionReq()
-    if container.engine.state.updating:
-        return {"ok": False, "message": "番茄追更任务正在运行中"}
-    threading.Thread(
-        target=container.engine.run_tomato_update_cycle,
-        kwargs={
-            "book_ids": payload.book_ids,
-            "force_download": payload.force,
-            "trigger": "manual",
-        },
-        daemon=True,
-    ).start()
-    return {"ok": True, "message": "已启动番茄更新任务"}
+    return container.engine.enqueue_tomato_update(
+        book_ids=payload.book_ids,
+        force_download=payload.force,
+        trigger="manual",
+    )
 
 
 @app.post("/api/actions/sync-now")
 def action_sync_now(req: TriggerActionReq | None = None) -> dict[str, Any]:
     payload = req or TriggerActionReq()
-    if container.engine.state.syncing:
-        return {"ok": False, "message": "M4 同步任务正在运行中"}
-    threading.Thread(
-        target=container.engine.run_mofei_sync,
-        kwargs={
-            "book_ids": payload.book_ids,
-            "force": payload.force,
-            "trigger": "manual",
-        },
-        daemon=True,
-    ).start()
-    return {"ok": True, "message": "已启动墨菲 M4 同步任务"}
+    return container.engine.enqueue_mofei_sync(
+        book_ids=payload.book_ids,
+        force=payload.force,
+        trigger="manual",
+    )
 
 
 @app.post("/api/actions/probe-mofei")

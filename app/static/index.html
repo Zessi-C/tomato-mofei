@@ -274,8 +274,19 @@
       font-weight: 600;
       background: var(--md-surface-subtle);
       color: var(--md-text-muted);
+      white-space: nowrap;
     }
     .tag.new { background: var(--md-primary-soft); color: var(--md-primary-ink); }
+    .tag.finished { background: var(--md-ok-bg); color: var(--md-ok-fg); }
+    .tag.serializing { background: var(--md-primary-soft); color: var(--md-primary-ink); }
+    .tag.queued { background: var(--md-warn-bg); color: var(--md-warn-fg); }
+    .tag.err { background: var(--md-err-bg); color: var(--md-err-fg); }
+    .title-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
 
     /* Unified Controls (STRICT equal heights across input / select / button) */
     .btn,
@@ -859,7 +870,7 @@
     let settingsLoaded = false;
     let pollTimer = null;
     let fastPollUntil = 0;
-    let prevBusy = { updating: false, syncing: false };
+    let prevBusy = { updating: false, syncing: false, updateQueued: false, syncQueued: false };
     let currentSyncProgress = null;
 
     const STATUS_MAP = {
@@ -867,6 +878,7 @@
       up_to_date: { label: '最新', cls: 'ok' },
       pending: { label: '待同步', cls: 'muted' },
       no_local: { label: '未下载', cls: 'muted' },
+      queued: { label: '排队中', cls: 'warn' },
       running: { label: '进行中', cls: 'warn' },
       failed: { label: '失败', cls: 'err' },
     };
@@ -978,7 +990,12 @@
 
     function schedulePoll() {
       clearTimeout(pollTimer);
-      const fast = prevBusy.updating || prevBusy.syncing || Date.now() < fastPollUntil;
+      const fast =
+        prevBusy.updating ||
+        prevBusy.syncing ||
+        prevBusy.updateQueued ||
+        prevBusy.syncQueued ||
+        Date.now() < fastPollUntil;
       pollTimer = setTimeout(async () => {
         await refreshAll();
         schedulePoll();
@@ -999,6 +1016,8 @@
         }
         prevBusy.updating = !!m.updating;
         prevBusy.syncing = !!m.syncing;
+        prevBusy.updateQueued = (m.update_queue_count || 0) > 0;
+        prevBusy.syncQueued = (m.sync_queue_count || 0) > 0;
         currentSyncProgress = m.syncing ? (m.sync_progress || null) : null;
 
         const syncBox = document.getElementById('syncProgressBox');
@@ -1006,7 +1025,8 @@
           const sp = currentSyncProgress;
           const idxTxt = sp.book_total > 1 ? `(${sp.book_index}/${sp.book_total}) ` : '';
           const bytesTxt = sp.bytes_total ? ` · ${fmtSize(sp.bytes_sent)} / ${fmtSize(sp.bytes_total)}` : '';
-          document.getElementById('syncProgressText').textContent = `${idxTxt}${sp.book_name} · ${sp.stage_label}${bytesTxt}`;
+          const syncQueueTxt = m.sync_queue_count > 0 ? ` · 排队 +${m.sync_queue_count}` : '';
+          document.getElementById('syncProgressText').textContent = `${idxTxt}${sp.book_name} · ${sp.stage_label}${bytesTxt}${syncQueueTxt}`;
           document.getElementById('syncProgressPct').textContent = `${sp.percent}%`;
           document.getElementById('syncProgressFill').style.width = `${sp.percent}%`;
           syncBox.style.display = 'block';
@@ -1015,9 +1035,10 @@
         }
 
         const mBadge = document.getElementById('mofeiBadge');
+        const syncQHint = m.sync_queue_count > 0 ? ` · 排队 +${m.sync_queue_count}` : '';
         if (m.syncing) {
           mBadge.className = 'pill warn';
-          mBadge.textContent = currentSyncProgress ? `同步中 ${currentSyncProgress.percent}%` : '同步中';
+          mBadge.textContent = (currentSyncProgress ? `同步中 ${currentSyncProgress.percent}%` : '同步中') + syncQHint;
         } else if (m.online) {
           mBadge.className = 'pill ok';
           mBadge.textContent = '在线';
@@ -1034,13 +1055,16 @@
 
         const tBadge = document.getElementById('tomatoBadge');
         const activeJob = d.tomato.active_job || null;
+        const updateQueue = m.update_queue || [];
+        const updateQCount = m.update_queue_count || 0;
+        const updateQHint = updateQCount > 0 ? ` · 排队 +${updateQCount}` : '';
         if (m.updating || activeJob) {
           tBadge.className = 'pill warn';
           if (activeJob) {
             const pText = activeJob.chapter_total ? ` ${activeJob.saved_chapters}/${activeJob.chapter_total}` : '';
-            tBadge.textContent = `下载中${pText}`;
+            tBadge.textContent = `下载中${pText}${updateQHint}`;
           } else {
-            tBadge.textContent = '更新中';
+            tBadge.textContent = `更新中${updateQHint}`;
           }
         } else if (d.tomato.online) {
           tBadge.className = 'pill ok';
@@ -1053,9 +1077,20 @@
         if (activeJob && activeJob.chapter_total > 0 && activeJob.saved_chapters >= activeJob.chapter_total) {
           phaseHint = activeJob.comment_total > 0 ? '（拉取段评/打包中）' : '（生成文件中）';
         }
-        document.getElementById('tomatoMetaCount').textContent = activeJob
-          ? `进行中：${activeJob.title}${phaseHint}`
-          : `${d.counts.total} 本订阅`;
+        const queuePreview = updateQueue.length
+          ? ' · 待更新：' + updateQueue.map(q => q.all ? '全部订阅' : (q.book_names || []).join('、')).join(' → ')
+          : '';
+        if (activeJob) {
+          document.getElementById('tomatoMetaCount').textContent = `进行中：${activeJob.title}${phaseHint}${queuePreview}`;
+        } else if (m.updating) {
+          const curName = m.current_update_book_name ? `进行中：${m.current_update_book_name}` : '正在检查更新';
+          document.getElementById('tomatoMetaCount').textContent = `${curName}${queuePreview}`;
+        } else {
+          const finCount = d.counts.finished || 0;
+          const serCount = d.counts.serializing || 0;
+          const statusSummary = (finCount > 0 || serCount > 0) ? `（${serCount} 连载 · ${finCount} 完结）` : '';
+          document.getElementById('tomatoMetaCount').textContent = `${d.counts.total} 本订阅${statusSummary}`;
+        }
         document.getElementById('tomatoMetaNext').textContent = d.next_update_run
           ? `下次定时：${fmtTime(d.next_update_run)}`
           : '定时已关闭';
@@ -1097,10 +1132,31 @@
         const updatedTime = fmtTime(s.last_updated_at || s.local_mtime);
         const syncedTime = s.last_synced_at ? fmtTime(s.last_synced_at) : '';
         const nextFmt = s.format === 'epub' ? 'txt' : 'epub';
+        const finTag = s.is_finished === 1 || s.is_finished === true
+          ? '<span class="tag finished">已完结</span>'
+          : (s.is_finished === 0 || s.is_finished === false
+            ? '<span class="tag serializing">连载中</span>'
+            : '');
+        let updTag = '';
+        if (s.last_update_status === 'running') {
+          updTag = '<span class="tag queued">更新中</span>';
+        } else if (s.last_update_status === 'queued') {
+          updTag = '<span class="tag queued">排队中</span>';
+        } else if (s.last_update_status === 'failed') {
+          updTag = `<span class="tag err" title="${esc(s.last_update_message || '')}">更新失败</span>`;
+        }
+        const updateBtnLabel = s.last_update_status === 'running'
+          ? '更新中'
+          : (s.last_update_status === 'queued' ? '排队中' : '更新');
+        const syncBtnLabel = s.last_sync_status === 'queued' ? '排队中' : '同步';
         return `
           <tr>
             <td>
-              <div class="book-title">${esc(s.book_name)}</div>
+              <div class="title-line">
+                <span class="book-title">${esc(s.book_name)}</span>
+                ${finTag}
+                ${updTag}
+              </div>
               <div class="sub-text">${s.author ? esc(s.author) + ' · ' : ''}${esc(s.book_id)}</div>
             </td>
             <td>
@@ -1125,8 +1181,8 @@
             <td>
               <div class="row-actions">
                 <button class="btn btn-sm" onclick="toggleFormat(this, '${esc(s.book_id)}', '${nextFmt}')">${nextFmt.toUpperCase()}</button>
-                <button class="btn btn-sm" onclick="updateOne(this, '${esc(s.book_id)}')">更新</button>
-                <button class="btn btn-sm btn-tonal" onclick="syncOne(this, '${esc(s.book_id)}')">同步</button>
+                <button class="btn btn-sm" onclick="updateOne(this, '${esc(s.book_id)}')">${updateBtnLabel}</button>
+                <button class="btn btn-sm btn-tonal" onclick="syncOne(this, '${esc(s.book_id)}')">${syncBtnLabel}</button>
                 <button class="btn btn-sm btn-danger" onclick="delSub(this, '${esc(s.book_id)}')">删除</button>
               </div>
             </td>
@@ -1173,13 +1229,18 @@
           const bid = it.book_id || it.id || '';
           const title = it.title || it.book_name || it.name || bid;
           const author = it.author || '';
+          const finVal = it.finished === true ? 'true' : (it.finished === false ? 'false' : 'null');
+          const finTag = it.finished === true
+            ? '<span class="tag finished">已完结</span>'
+            : (it.finished === false ? '<span class="tag serializing">连载中</span>' : '');
           return `
             <div class="search-item">
-              <div>
+              <div class="title-line">
                 <span class="book-title" style="font-size:13.5px;">${esc(title)}</span>
-                <span class="sub-text" style="margin-left:8px;">${esc(author)} ${author ? '·' : ''} ${esc(bid)}</span>
+                ${finTag}
+                <span class="sub-text" style="margin:0;">${esc(author)} ${author ? '·' : ''} ${esc(bid)}</span>
               </div>
-              <button class="btn btn-sm btn-primary" onclick="addSub(this, '${esc(bid)}', '${esc(title)}', '${esc(author)}')">订阅</button>
+              <button class="btn btn-sm btn-primary" onclick="addSub(this, '${esc(bid)}', '${esc(title)}', '${esc(author)}', ${finVal})">订阅</button>
             </div>
           `;
         }).join('');
@@ -1194,12 +1255,16 @@
       await addSub(btn, raw, name, '');
     }
 
-    async function addSub(btn, book_id, book_name, author) {
+    async function addSub(btn, book_id, book_name, author, is_finished = null) {
       const format = document.getElementById('addFormat').value;
+      const body = { book_id, book_name, author, format };
+      if (is_finished !== null && is_finished !== undefined) {
+        body.is_finished = !!is_finished;
+      }
       await withFeedback(btn, '添加中', async () => {
         await api('/api/subscriptions', {
           method: 'POST',
-          body: JSON.stringify({ book_id, book_name, author, format }),
+          body: JSON.stringify(body),
         });
         document.getElementById('searchResults').innerHTML = '';
         await Promise.all([loadSubscriptions(), loadOverview()]);
@@ -1238,9 +1303,9 @@
     async function triggerUpdate(btn) {
       await withFeedback(btn, '启动中', async () => {
         const res = await api('/api/actions/update-now', { method: 'POST', body: JSON.stringify({}) });
-        showToast(res.message || '已开始检查更新');
+        showToast(res.message || '已开始检查更新', !res.ok);
         boostPolling();
-        await loadOverview();
+        await Promise.all([loadOverview(), loadSubscriptions()]);
       });
     }
 
@@ -1250,9 +1315,9 @@
           method: 'POST',
           body: JSON.stringify({ book_ids: [book_id], force: true }),
         });
-        showToast(res.message || '已开始更新');
+        showToast(res.message || '已开始更新', !res.ok);
         boostPolling();
-        await loadOverview();
+        await Promise.all([loadOverview(), loadSubscriptions()]);
       });
     }
 
@@ -1262,9 +1327,9 @@
           method: 'POST',
           body: JSON.stringify({ force }),
         });
-        showToast(res.message || '已开始同步');
+        showToast(res.message || '已开始同步', !res.ok);
         boostPolling();
-        await loadOverview();
+        await Promise.all([loadOverview(), loadSubscriptions()]);
       });
     }
 
@@ -1274,9 +1339,9 @@
           method: 'POST',
           body: JSON.stringify({ book_ids: [book_id], force: true }),
         });
-        showToast(res.message || '已开始同步');
+        showToast(res.message || '已开始同步', !res.ok);
         boostPolling();
-        await loadOverview();
+        await Promise.all([loadOverview(), loadSubscriptions()]);
       });
     }
 

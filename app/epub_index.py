@@ -27,7 +27,7 @@ import re
 import struct
 import zipfile
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 READ_MARK_SIZE = 82
@@ -110,6 +110,7 @@ class EpubMetadata:
     toc_entries: list[tuple[str, str]]  # (title, href)
     cover_xhtml: str = ""
     cover_image: str = ""
+    subjects: list[str] = field(default_factory=list)
 
 
 def _local_tag(tag: str) -> str:
@@ -162,10 +163,13 @@ def parse_epub_metadata(epub_path: str | Path) -> EpubMetadata:
 
         manifest: dict[str, tuple[str, str, str]] = {}  # id -> (href, media_type, properties)
         cover_meta_id = ""
+        subjects: list[str] = []
         for elem in opf_root.iter():
             tag = _local_tag(elem.tag)
             if tag == "meta" and elem.attrib.get("name") == "cover" and elem.attrib.get("content"):
                 cover_meta_id = elem.attrib["content"].strip()
+            elif tag == "subject" and elem.text and elem.text.strip():
+                subjects.append(elem.text.strip())
             elif tag == "item":
                 item_id = elem.attrib.get("id", "").strip()
                 href = elem.attrib.get("href", "").strip()
@@ -227,6 +231,7 @@ def parse_epub_metadata(epub_path: str | Path) -> EpubMetadata:
             toc_entries=toc_entries,
             cover_xhtml=cover_xhtml,
             cover_image=cover_image,
+            subjects=subjects,
         )
 
 

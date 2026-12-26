@@ -51,6 +51,7 @@ class Database:
                     local_sha256 TEXT NOT NULL DEFAULT '',
                     local_mtime TEXT NOT NULL DEFAULT '',
                     latest_chapter TEXT NOT NULL DEFAULT '',
+                    is_finished INTEGER DEFAULT NULL,
                     local_chapters INTEGER NOT NULL DEFAULT 0,
                     remote_chapters INTEGER NOT NULL DEFAULT 0,
                     last_checked_at TEXT NOT NULL DEFAULT '',
@@ -95,6 +96,10 @@ class Database:
             if "latest_chapter" not in cols:
                 conn.execute(
                     "ALTER TABLE subscriptions ADD COLUMN latest_chapter TEXT NOT NULL DEFAULT ''"
+                )
+            if "is_finished" not in cols:
+                conn.execute(
+                    "ALTER TABLE subscriptions ADD COLUMN is_finished INTEGER DEFAULT NULL"
                 )
 
     # ---------- Settings ----------
@@ -164,6 +169,7 @@ class Database:
         target_dir: str = "",
         enabled: bool = True,
         auto_sync: bool = True,
+        is_finished: bool | int | None = None,
     ) -> dict[str, Any]:
         fmt = fmt.lower().strip()
         if fmt not in ("epub", "txt"):
@@ -172,6 +178,7 @@ class Database:
         final_filename = (remote_filename or "").strip() or f"{safe_name}.{fmt}"
         if not final_filename.lower().endswith(f".{fmt}"):
             final_filename = f"{Path(final_filename).stem}.{fmt}"
+        norm_finished = None if is_finished is None else (1 if bool(is_finished) else 0)
 
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
@@ -183,7 +190,8 @@ class Database:
                     """
                     UPDATE subscriptions
                     SET book_name = ?, author = ?, format = ?, remote_filename = ?,
-                        target_dir = ?, enabled = ?, auto_sync = ?
+                        target_dir = ?, enabled = ?, auto_sync = ?,
+                        is_finished = COALESCE(?, is_finished)
                     WHERE book_id = ?
                     """,
                     (
@@ -194,6 +202,7 @@ class Database:
                         target_dir.strip(),
                         1 if enabled else 0,
                         1 if auto_sync else 0,
+                        norm_finished,
                         book_id,
                     ),
                 )
@@ -202,8 +211,8 @@ class Database:
                     """
                     INSERT INTO subscriptions(
                         book_id, book_name, author, format, remote_filename, target_dir,
-                        enabled, auto_sync, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        enabled, auto_sync, is_finished, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         book_id,
@@ -214,6 +223,7 @@ class Database:
                         target_dir.strip(),
                         1 if enabled else 0,
                         1 if auto_sync else 0,
+                        norm_finished,
                         now,
                     ),
                 )
@@ -237,6 +247,7 @@ class Database:
             "local_sha256",
             "local_mtime",
             "latest_chapter",
+            "is_finished",
             "local_chapters",
             "remote_chapters",
             "last_checked_at",
@@ -250,6 +261,9 @@ class Database:
             "last_sync_message",
         }
         filtered = {k: v for k, v in fields.items() if k in allowed}
+        if "is_finished" in filtered:
+            val = filtered["is_finished"]
+            filtered["is_finished"] = None if val is None else (1 if bool(val) else 0)
         if not filtered:
             return self.get_subscription(book_id)
         cols = ", ".join(f"{k} = ?" for k in filtered)
@@ -262,6 +276,18 @@ class Database:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM subscriptions WHERE book_id = ?", (book_id,))
             return cur.rowcount > 0
+
+    def reset_inflight_statuses(self) -> None:
+        """Reset stale in-flight statuses left behind if the process restarted mid-task."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE subscriptions SET last_update_status = 'idle', last_update_message = '' "
+                "WHERE last_update_status IN ('running', 'queued')"
+            )
+            conn.execute(
+                "UPDATE subscriptions SET last_sync_status = 'pending', last_sync_message = '' "
+                "WHERE last_sync_status IN ('running', 'queued')"
+            )
 
     # ---------- Logs & Progress Backups ----------
 
